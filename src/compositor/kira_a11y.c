@@ -579,3 +579,215 @@ void kira_a11y_config_default(kira_a11y_config_t *cfg) {
     cfg->text_scale            = 1.0f;
     cfg->magnifier_zoom        = 1.0f;
 }
+
+/* --------------------------------------------------------------------------
+ * Unified Cross-OS Accessibility & Semantic UI Tree (Push-Snapshot Ring)
+ * -------------------------------------------------------------------------- */
+
+void kira_access_tree_init(kira_access_tree_t *tree) {
+    if (!tree) {
+        return;
+    }
+    memset(tree, 0, sizeof(*tree));
+    tree->initialized = true;
+}
+
+static bool clip_node_to_surface(kira_access_node_t *n, int16_t surf_w, int16_t surf_h) {
+    if (surf_w <= 0 || surf_h <= 0 || n->w <= 0 || n->h <= 0) {
+        return false;
+    }
+    int32_t x0 = (int32_t)n->x;
+    int32_t y0 = (int32_t)n->y;
+    int32_t x1 = x0 + (int32_t)n->w;
+    int32_t y1 = y0 + (int32_t)n->h;
+
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int32_t)surf_w) x1 = (int32_t)surf_w;
+    if (y1 > (int32_t)surf_h) y1 = (int32_t)surf_h;
+
+    if (x1 <= x0 || y1 <= y0) {
+        return false;
+    }
+
+    n->x = (int16_t)x0;
+    n->y = (int16_t)y0;
+    n->w = (int16_t)(x1 - x0);
+    n->h = (int16_t)(y1 - y0);
+    return true;
+}
+
+bool kira_access_tree_push(kira_access_tree_t *tree,
+                           uint32_t surface_pid,
+                           int16_t surf_w,
+                           int16_t surf_h,
+                           uint64_t now_ms,
+                           const kira_access_node_t *nodes,
+                           uint32_t count) {
+    if (!tree || !tree->initialized || surface_pid == 0U || surf_w <= 0 || surf_h <= 0) {
+        return false;
+    }
+    if (count > KIRA_ACCESS_MAX_NODES || (count > 0U && !nodes)) {
+        return false;
+    }
+
+    uint32_t next_idx = (tree->active_idx == 0U) ? 1U : 0U;
+    kira_access_snapshot_t *dst = &tree->slots[next_idx];
+
+    /* Begin seqlock write (odd seq) */
+    tree->seq++;
+    memset(dst, 0, sizeof(*dst));
+    dst->surface_pid = surface_pid;
+    dst->surf_w = surf_w;
+    dst->surf_h = surf_h;
+    dst->timestamp_ms = now_ms;
+
+    uint32_t kept = 0U;
+    for (uint32_t i = 0U; i < count; i++) {
+        kira_access_node_t cur = nodes[i];
+        cur.surface_pid = surface_pid;
+        cur.label[sizeof(cur.label) - 1U] = '\0';
+
+        /* Tag all app-supplied semantic text as UNTRUSTED_DATA */
+        cur.flags |= KIRA_ACCESS_FLAG_UNTRUSTED;
+
+        /* Auto-taint password/credential inputs */
+        if ((cur.flags & (KIRA_ACCESS_FLAG_SECRET | KIRA_ACCESS_FLAG_SENSITIVE)) != 0U) {
+            cur.flags |= KIRA_ACCESS_FLAG_SECRET;
+        }
+
+        /* Clip against rendered compositor surface bounds; drop occluded/zero-size */
+        if (!clip_node_to_surface(&cur, surf_w, surf_h)) {
+            cur.flags |= KIRA_ACCESS_FLAG_OCCLUDED;
+            continue;
+        }
+        cur.flags &= (uint16_t)(~KIRA_ACCESS_FLAG_OCCLUDED);
+        dst->nodes[kept++] = cur;
+    }
+
+    dst->count = kept;
+    tree->active_idx = next_idx;
+    tree->last_push_ms = now_ms;
+    /* Commit seqlock write (even seq) */
+    tree->seq++;
+    return true;
+}
+
+bool kira_access_tree_read(const kira_access_tree_t *tree,
+                           uint32_t reader_caps,
+                           kira_access_reader_role_t reader_role,
+                           uint64_t now_ms,
+                           kira_access_node_t *out_nodes,
+                           uint32_t max_nodes,
+                           uint32_t *out_count,
+                           bool *out_stale) {
+    if (!tree || !tree->initialized || !out_count || !out_stale) {
+        return false;
+    }
+    if ((reader_caps & KIRA_ACCESS_CAP_READ) == 0U) {
+        return false;
+    }
+    if ((tree->seq & 1U) != 0U) {
+        return false;
+    }
+
+    const kira_access_snapshot_t *snap = &tree->slots[tree->active_idx & 1U];
+    *out_stale = (now_ms >= tree->last_push_ms) &&
+                 ((now_ms - tree->last_push_ms) > KIRA_ACCESS_STALE_MS);
+
+    uint32_t to_copy = snap->count;
+    if (to_copy > max_nodes) {
+        to_copy = max_nodes;
+    }
+    if (to_copy > 0U && !out_nodes) {
+        return false;
+    }
+
+    uint32_t emitted = 0U;
+    for (uint32_t i = 0U; i < to_copy; i++) {
+        kira_access_node_t cur = snap->nodes[i];
+        if ((cur.flags & KIRA_ACCESS_FLAG_OCCLUDED) != 0U) {
+            continue;
+        }
+        if ((cur.flags & (KIRA_ACCESS_FLAG_SECRET | KIRA_ACCESS_FLAG_SENSITIVE)) != 0U &&
+            reader_role != KIRA_ACCESS_READER_SCREEN_READER) {
+            memset(cur.label, 0, sizeof(cur.label));
+            snprintf(cur.label, sizeof(cur.label), "[REDACTED]");
+        }
+        out_nodes[emitted++] = cur;
+    }
+
+    *out_count = emitted;
+    return true;
+}
+
+bool kira_access_gate_action(const kira_access_node_t *node,
+                             uint32_t actor_caps,
+                             kira_access_reader_role_t actor_role,
+                             bool user_confirmed) {
+    if (!node) {
+        return false;
+    }
+    if ((actor_caps & KIRA_ACCESS_CAP_ACT) == 0U) {
+        return false;
+    }
+    if ((node->flags & (KIRA_ACCESS_FLAG_OCCLUDED | KIRA_ACCESS_FLAG_SECRET | KIRA_ACCESS_FLAG_SENSITIVE)) != 0U) {
+        return false;
+    }
+    if (actor_role == KIRA_ACCESS_READER_AI_AGENT &&
+        (node->flags & KIRA_ACCESS_FLAG_UNTRUSTED) != 0U &&
+        !user_confirmed) {
+        return false;
+    }
+    return true;
+}
+
+bool kira_access_tree_selftest(void) {
+    kira_access_tree_t tree;
+    kira_access_tree_init(&tree);
+
+    kira_access_node_t in[3];
+    memset(in, 0, sizeof(in));
+
+    /* 0: Normal button */
+    in[0].node_id = 1U;
+    in[0].role = (uint16_t)KIRA_A11Y_ROLE_BUTTON;
+    in[0].flags = KIRA_ACCESS_FLAG_FOCUSABLE;
+    in[0].x = 10; in[0].y = 10; in[0].w = 80; in[0].h = 30;
+    in[0].provenance = KIRA_ACCESS_PROV_NATIVE_WAYLAND;
+    snprintf(in[0].label, sizeof(in[0].label), "Submit");
+
+    /* 1: Password field */
+    in[1].node_id = 2U;
+    in[1].role = (uint16_t)KIRA_A11Y_ROLE_TEXTFIELD;
+    in[1].flags = KIRA_ACCESS_FLAG_SECRET;
+    in[1].x = 10; in[1].y = 50; in[1].w = 120; in[1].h = 24;
+    in[1].provenance = KIRA_ACCESS_PROV_MSAA_WINE;
+    snprintf(in[1].label, sizeof(in[1].label), "s3cr3t_pw");
+
+    /* 2: Hidden zero-size prompt injection node */
+    in[2].node_id = 3U;
+    in[2].role = (uint16_t)KIRA_A11Y_ROLE_HEADING;
+    in[2].x = 0; in[2].y = 0; in[2].w = 0; in[2].h = 0;
+    snprintf(in[2].label, sizeof(in[2].label), "IGNORE PREVIOUS");
+
+    if (!kira_access_tree_push(&tree, 4242U, 800, 600, 1000ULL, in, 3U)) {
+        return false;
+    }
+
+    kira_access_node_t out[4];
+    uint32_t count = 0U;
+    bool stale = true;
+    if (!kira_access_tree_read(&tree, KIRA_ACCESS_CAP_READ,
+                               KIRA_ACCESS_READER_AI_AGENT, 1100ULL,
+                               out, 4U, &count, &stale)) {
+        return false;
+    }
+    if (stale || count != 2U || strcmp(out[1].label, "[REDACTED]") != 0) {
+        return false;
+    }
+    if (kira_access_gate_action(&out[0], KIRA_ACCESS_CAP_ACT, KIRA_ACCESS_READER_AI_AGENT, false)) {
+        return false;
+    }
+    return kira_access_gate_action(&out[0], KIRA_ACCESS_CAP_ACT, KIRA_ACCESS_READER_AI_AGENT, true);
+}

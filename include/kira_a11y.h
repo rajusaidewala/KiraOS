@@ -214,6 +214,102 @@ typedef struct {
 
 void kira_a11y_config_default(kira_a11y_config_t *cfg);
 
+
+/* --------------------------------------------------------------------------
+ * Unified Cross-OS Accessibility & Semantic UI Tree (Push-Snapshot Ring)
+ * -------------------------------------------------------------------------- */
+
+#define KIRA_ACCESS_MAX_NODES       32U
+#define KIRA_ACCESS_STALE_MS        1500ULL
+
+#define KIRA_ACCESS_CAP_READ        (1U << 0)
+#define KIRA_ACCESS_CAP_ACT         (1U << 1)
+
+#define KIRA_ACCESS_FLAG_SECRET     (1U << 0)
+#define KIRA_ACCESS_FLAG_UNTRUSTED  (1U << 1)
+#define KIRA_ACCESS_FLAG_OCCLUDED   (1U << 2)
+#define KIRA_ACCESS_FLAG_FOCUSABLE  (1U << 3)
+#define KIRA_ACCESS_FLAG_SENSITIVE  (1U << 4)
+
+typedef enum {
+    KIRA_ACCESS_PROV_NATIVE_WAYLAND = 0,
+    KIRA_ACCESS_PROV_MSAA_WINE      = 1,
+    KIRA_ACCESS_PROV_ACCESSKIT      = 2,
+    KIRA_ACCESS_PROV_ANDROID        = 3
+} kira_access_provenance_t;
+
+typedef enum {
+    KIRA_ACCESS_READER_APP          = 0,
+    KIRA_ACCESS_READER_AI_AGENT     = 1,
+    KIRA_ACCESS_READER_SCREEN_READER = 2
+} kira_access_reader_role_t;
+
+typedef struct {
+    uint32_t node_id;
+    uint32_t parent_id;
+    uint32_t surface_pid;
+    uint16_t role;
+    uint16_t flags;
+    int16_t  x;
+    int16_t  y;
+    int16_t  w;
+    int16_t  h;
+    uint8_t  provenance;
+    uint8_t  reserved[3];
+    char     label[36];
+} kira_access_node_t;
+
+_Static_assert(sizeof(kira_access_node_t) == 64U, "kira_access_node_t must be 64 bytes");
+
+typedef struct {
+    kira_access_node_t nodes[KIRA_ACCESS_MAX_NODES];
+    uint32_t           count;
+    uint32_t           surface_pid;
+    int16_t            surf_w;
+    int16_t            surf_h;
+    uint64_t           timestamp_ms;
+} kira_access_snapshot_t;
+
+typedef struct {
+    kira_access_snapshot_t slots[2];
+    uint32_t               seq;
+    uint32_t               active_idx;
+    uint64_t               last_push_ms;
+    bool                   initialized;
+} kira_access_tree_t;
+
+void kira_access_tree_init(kira_access_tree_t *tree);
+
+/* Push an immutable snapshot into the double-buffered ring with compositor
+ * occlusion clipping, secret auto-tainting, and UNTRUSTED_DATA provenance. */
+bool kira_access_tree_push(kira_access_tree_t *tree,
+                           uint32_t surface_pid,
+                           int16_t surf_w,
+                           int16_t surf_h,
+                           uint64_t now_ms,
+                           const kira_access_node_t *nodes,
+                           uint32_t count);
+
+/* O(1) non-blocking read of the last committed snapshot with capability gating,
+ * secret redaction, and stale detection for frozen apps. */
+bool kira_access_tree_read(const kira_access_tree_t *tree,
+                           uint32_t reader_caps,
+                           kira_access_reader_role_t reader_role,
+                           uint64_t now_ms,
+                           kira_access_node_t *out_nodes,
+                           uint32_t max_nodes,
+                           uint32_t *out_count,
+                           bool *out_stale);
+
+/* Gate mutating AI/automation actions behind capability, visibility, secret,
+ * and explicit user-confirmation checks. */
+bool kira_access_gate_action(const kira_access_node_t *node,
+                             uint32_t actor_caps,
+                             kira_access_reader_role_t actor_role,
+                             bool user_confirmed);
+
+bool kira_access_tree_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

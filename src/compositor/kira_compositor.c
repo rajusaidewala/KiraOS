@@ -44,6 +44,7 @@
 #include "kira_glass_guard.h"
 #include "kira_wm.h"
 #include "kira_wayland_frac.h"
+#include "kira_a11y.h"
 #include "kira_a2ui.h"
 #include "kira_theme.h"
 #include "kira_wayland_input_method.h"
@@ -1030,6 +1031,11 @@ int main(int argc, char **argv) {
             return 1;
         }
         printf("[kira-compositor] RFC-W25-T2 selftest PASS (watchdog=ok frac_nearest=ok spatial_glass=ok)\n");
+        if (!kira_access_tree_selftest()) {
+            fprintf(stderr, "[kira-compositor] AccessTree selftest FAIL\n");
+            return 1;
+        }
+        printf("[kira-compositor] AccessTree selftest PASS (seqlock_ring=ok redaction=ok occlusion_clip=ok ai_gate=ok)\n");
         /* RFC-W26-T2: N35 Kira-MTR + N42 SecureIME + F13 A2UI + Q6 Hysteresis/Async */
         {
             kira_mtr_page_t mtr;
