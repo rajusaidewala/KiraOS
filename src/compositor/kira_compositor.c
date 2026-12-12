@@ -44,6 +44,7 @@
 #include "kira_glass_guard.h"
 #include "kira_wm.h"
 #include "kira_wayland_frac.h"
+#include "kira_surface_scaler.h"
 #include "kira_a2ui.h"
 #include "kira_theme.h"
 #include "kira_wayland_input_method.h"
@@ -1030,6 +1031,11 @@ int main(int argc, char **argv) {
             return 1;
         }
         printf("[kira-compositor] RFC-W25-T2 selftest PASS (watchdog=ok frac_nearest=ok spatial_glass=ok)\n");
+        if (!kira_surface_scaler_selftest()) {
+            fprintf(stderr, "[kira-compositor] surface_scaler selftest FAIL\n");
+            return 1;
+        }
+        printf("[kira-compositor] SurfaceScaler selftest PASS (policy=ok dirty_clip=ok gpu_budget=ok blit32=ok)\n");
         /* RFC-W26-T2: N35 Kira-MTR + N42 SecureIME + F13 A2UI + Q6 Hysteresis/Async */
         {
             kira_mtr_page_t mtr;
