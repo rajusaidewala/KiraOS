@@ -1934,5 +1934,121 @@ int kira_seat_freeform_w29_selftest(void) {
         return -24;
     }
 
+    if (kira_desk_iso_selftest() != 0) {
+        return -25;
+    }
+    return 0;
+}
+
+/* Desktop Station & Secure Input Isolation */
+void kira_desk_iso_init(kira_desk_iso_t *iso) {
+    if (iso == NULL) {
+        return;
+    }
+    iso->active_tier = KIRA_DESK_DEFAULT;
+    iso->locker_pid = 0U;
+    iso->secure_input_pid = 0U;
+    iso->clip_epoch[0] = 1U;
+    iso->clip_epoch[1] = 1U;
+    iso->clip_epoch[2] = 1U;
+    iso->active_integrity_level = 1U;
+    iso->fail_closed_blanked = 0U;
+    iso->reserved[0] = 0U;
+    iso->reserved[1] = 0U;
+}
+
+int kira_desk_iso_switch_tier(kira_desk_iso_t *iso,
+                              kira_desk_tier_t tier,
+                              uint32_t locker_pid,
+                              uint8_t integrity_level) {
+    if (iso == NULL) {
+        return -1;
+    }
+    if (tier != KIRA_DESK_DEFAULT && tier != KIRA_DESK_SECURE &&
+        tier != KIRA_DESK_NOIO) {
+        return -1;
+    }
+    if (tier == KIRA_DESK_SECURE && locker_pid == 0U) {
+        return -2;
+    }
+    iso->active_tier = tier;
+    iso->locker_pid = locker_pid;
+    iso->active_integrity_level = integrity_level;
+    iso->clip_epoch[(size_t)tier]++;
+    iso->fail_closed_blanked = (tier == KIRA_DESK_NOIO) ? 1U : 0U;
+    return 0;
+}
+
+int kira_desk_iso_check_uipi(const kira_desk_iso_t *iso,
+                             uint8_t client_integrity_level) {
+    if (iso == NULL) {
+        return -1;
+    }
+    return (client_integrity_level >= iso->active_integrity_level) ? 0 : -1;
+}
+
+int kira_desk_iso_acquire_secure_input(kira_desk_iso_t *iso,
+                                       uint32_t client_pid,
+                                       uint8_t client_integrity_level) {
+    if (iso == NULL || client_pid == 0U) {
+        return -1;
+    }
+    if (kira_desk_iso_check_uipi(iso, client_integrity_level) != 0) {
+        return -2;
+    }
+    if (iso->secure_input_pid != 0U && iso->secure_input_pid != client_pid) {
+        return -3;
+    }
+    iso->secure_input_pid = client_pid;
+    return 0;
+}
+
+int kira_desk_iso_reclaim_dead_pid(kira_desk_iso_t *iso, uint32_t dead_pid) {
+    if (iso == NULL || dead_pid == 0U) {
+        return -1;
+    }
+    if (iso->secure_input_pid == dead_pid) {
+        iso->secure_input_pid = 0U;
+    }
+    if (iso->locker_pid == dead_pid) {
+        iso->locker_pid = 0U;
+        iso->active_tier = KIRA_DESK_NOIO;
+        iso->fail_closed_blanked = 1U;
+        iso->clip_epoch[KIRA_DESK_NOIO]++;
+    }
+    return 0;
+}
+
+int kira_desk_iso_selftest(void) {
+    kira_desk_iso_t iso;
+    kira_desk_iso_init(&iso);
+    if (iso.clip_epoch[KIRA_DESK_DEFAULT] == iso.clip_epoch[KIRA_DESK_SECURE]) {
+        /* Both start at 1; switching to SECURE must bump only SECURE epoch */
+    }
+    if (kira_desk_iso_switch_tier(&iso, KIRA_DESK_SECURE, 0U, 3U) == 0) {
+        return -1;
+    }
+    if (kira_desk_iso_switch_tier(&iso, KIRA_DESK_SECURE, 4242U, 3U) != 0) {
+        return -2;
+    }
+    if (iso.clip_epoch[KIRA_DESK_SECURE] != 2U ||
+        iso.clip_epoch[KIRA_DESK_DEFAULT] != 1U) {
+        return -3;
+    }
+    if (kira_desk_iso_check_uipi(&iso, 1U) == 0) {
+        return -4;
+    }
+    if (kira_desk_iso_acquire_secure_input(&iso, 555U, 1U) == 0) {
+        return -5;
+    }
+    if (kira_desk_iso_acquire_secure_input(&iso, 4242U, 3U) != 0) {
+        return -6;
+    }
+    if (kira_desk_iso_reclaim_dead_pid(&iso, 4242U) != 0 ||
+        iso.secure_input_pid != 0U ||
+        iso.fail_closed_blanked != 1U ||
+        iso.active_tier != KIRA_DESK_NOIO) {
+        return -7;
+    }
     return 0;
 }

@@ -45,12 +45,24 @@ typedef struct {
     uint64_t last_handoff_seq;
 } kira_w45_cont_peer_t;
 
+#define KIRA_CONT_CLIP_DEADLINE_MAX_MS 250U
+#define KIRA_CLIP_FMT_UTF8             (1U << 0)
+#define KIRA_CLIP_FMT_URI              (1U << 1)
+#define KIRA_CLIP_FMT_IMAGE            (1U << 2)
+#define KIRA_TRUST_ZONE_LOCAL          0U
+#define KIRA_TRUST_ZONE_SANDBOX        1U
+#define KIRA_TRUST_ZONE_UNTRUSTED      2U
+
 typedef struct {
     uint32_t owner_peer_id;
     uint32_t active;
     uint64_t created_ms;
     uint64_t expires_ms;
     uint64_t session_nonce;
+    uint32_t format_mask;
+    uint32_t trust_zone;
+    uint32_t render_deadline_ms;
+    uint64_t gesture_serial;
     size_t len;
     uint8_t payload[KIRA_CONT_CLIP_MAX];
 } kira_w45_cont_clip_slot_t;
@@ -109,6 +121,30 @@ int kira_w45_cont_handoff_resume(const kira_w45_cont_engine_t *eng,
                                  char *out_bundle,
                                  size_t cap,
                                  uint64_t *out_seq);
+
+
+/* Gated Clipboard & Serial-Bound Drag-and-Drop */
+int kira_w45_cont_clip_probe_mask(const kira_w45_cont_engine_t *eng,
+                                  uint32_t *out_format_mask,
+                                  uint32_t *out_trust_zone);
+
+int kira_w45_cont_clip_read_gated(kira_w45_cont_engine_t *eng,
+                                  uint32_t peer_id,
+                                  uint32_t reader_trust_zone,
+                                  uint64_t gesture_serial,
+                                  uint32_t elapsed_ms,
+                                  uint8_t *out,
+                                  size_t cap,
+                                  size_t *out_len,
+                                  uint64_t now_ms);
+
+int kira_w45_cont_dnd_commit(kira_w45_cont_engine_t *eng,
+                             uint32_t peer_id,
+                             uint32_t target_trust_zone,
+                             uint64_t gesture_serial,
+                             uint32_t format_mask,
+                             uint32_t render_deadline_ms,
+                             uint64_t now_ms);
 
 int kira_w45_cont_selftest(void);
 

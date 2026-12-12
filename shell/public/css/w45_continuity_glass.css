@@ -630,3 +630,24 @@ body,
     opacity: 0;
   }
 }
+
+/* Adaptive Viewport, Light Mode & Fast Graphics Polish for Dynamic Island Pill */
+@media (max-width: 1024px) {
+  .w45-island-pill {
+    min-width: 112px;
+    max-width: calc(100vw - 320px);
+    padding: 0 9px;
+    font-size: 11px;
+  }
+}
+
+[data-theme="light"] .w45-island-pill {
+  background: rgba(248, 250, 252, 0.88);
+  color: rgba(15, 23, 42, 0.94);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+[data-perf="fast"] .w45-island-pill,
+[data-perf="fast"] .w45-continuity-popover {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}

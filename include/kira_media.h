@@ -177,6 +177,49 @@ kira_media_err_t kira_id3v1_parse(const uint8_t *buf, size_t len, kira_id3v1_tag
 
 const char *kira_id3v1_genre_name(uint8_t genre);
 
+
+/* =========================================================================
+ * Low-Latency Fixed-Point Audio Mixer (Pure ISO C11, 0 B .bss)
+ * ========================================================================= */
+#define KIRA_MIX_MAX_SLOTS          4U
+#define KIRA_MIX_MIN_RATE_HZ        8000U
+#define KIRA_MIX_MAX_RATE_HZ        192000U
+#define KIRA_MIX_RAMP_SAMPLES       32U
+
+typedef struct {
+    uint8_t  active;
+    uint8_t  duck_tier;       /* 0=0dB, 1=-6dB, 2=-12dB, 3=muted */
+    uint8_t  reserved[2];
+    uint32_t src_rate_hz;
+    uint64_t phase_q32;       /* Q32.32 fractional phase accumulator */
+    uint64_t step_q32;        /* Q32.32 SRC step */
+} kira_mix_slot_t;
+
+typedef struct {
+    uint32_t        out_rate_hz;
+    uint16_t        quantum_frames;   /* 128, 256, or 512 */
+    uint16_t        ramp_samples_rem; /* 32-sample zero-crossing ramp */
+    uint32_t        quantum_switches;
+    kira_mix_slot_t slots[KIRA_MIX_MAX_SLOTS];
+} kira_mix_lowlat_t;
+
+kira_media_err_t kira_mix_lowlat_init(kira_mix_lowlat_t *mix,
+                                      uint32_t out_rate_hz,
+                                      uint16_t quantum_frames);
+kira_media_err_t kira_mix_lowlat_set_quantum(kira_mix_lowlat_t *mix,
+                                             uint16_t next_quantum);
+kira_media_err_t kira_mix_lowlat_configure_slot(kira_mix_lowlat_t *mix,
+                                                size_t slot_idx,
+                                                uint32_t src_rate_hz,
+                                                uint8_t duck_tier,
+                                                bool exclusive_req);
+kira_media_err_t kira_mix_lowlat_mix_frame(kira_mix_lowlat_t *mix,
+                                           const int16_t *const slot_pcm[KIRA_MIX_MAX_SLOTS],
+                                           size_t in_frames,
+                                           int16_t *out_pcm,
+                                           size_t out_frames);
+int kira_mix_lowlat_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

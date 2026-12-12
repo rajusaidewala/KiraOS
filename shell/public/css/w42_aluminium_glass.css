@@ -568,3 +568,60 @@
 @media (prefers-reduced-motion: reduce) {
   .w42-dynamic-island, .w42-control-center, .w42-stage-card, .w42-spotlight-overlay, .w42-spotlight-modal { transition: none; }
 }
+
+/* Light Mode & Fast Graphics alignment with theme_engine.js */
+html[data-theme="light"] {
+  --w42-glass-bg: rgba(255, 255, 255, 0.86);
+  --w42-glass-bg-elevated: rgba(248, 250, 252, 0.94);
+  --w42-glass-bg-hover: rgba(241, 245, 249, 0.92);
+  --w42-glass-tile: rgba(15, 23, 42, 0.05);
+  --w42-glass-tile-hover: rgba(15, 23, 42, 0.10);
+  --w42-border: rgba(15, 23, 42, 0.12);
+  --w42-border-strong: rgba(15, 23, 42, 0.22);
+  --w42-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --w42-specular-bottom: inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  --w42-specular-rim: inset 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+  --w42-shadow-ambient: 0 20px 44px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.08);
+  --w42-shadow-elevated: 0 24px 56px rgba(15, 23, 42, 0.18), 0 6px 16px rgba(15, 23, 42, 0.10);
+  --w42-shadow-pill: 0 8px 20px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.08);
+  --w42-text-primary: rgba(15, 23, 42, 0.95);
+  --w42-text-secondary: rgba(51, 65, 85, 0.88);
+  --w42-text-muted: rgba(100, 116, 139, 0.78);
+}
+
+html[data-theme="light"] .w42-dynamic-island {
+  background: rgba(255, 255, 255, 0.90);
+}
+
+html[data-theme="light"] .w42-dynamic-island:hover,
+html[data-theme="light"] .w42-dynamic-island.is-expanded,
+html[data-theme="light"] .w42-dynamic-island[data-expanded="true"] {
+  background: rgba(255, 255, 255, 0.96);
+}
+
+html[data-theme="light"] .w42-island-badge {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+}
+
+html[data-theme="light"] .w42-springboard-badge.is-folder,
+html[data-theme="light"] .w42-app-telemetry-bar {
+  background: rgba(255, 255, 255, 0.90);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+html[data-theme="light"] .w42-telemetry-chip {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+html[data-perf="fast"] .w42-glass,
+html[data-perf="fast"] .w42-control-center,
+html[data-perf="fast"] .w42-stage-card,
+html[data-perf="fast"] .w42-spotlight-modal,
+html[data-perf="fast"] .w42-app-telemetry-bar,
+html[data-perf="fast"] .w42-dynamic-island,
+html[data-perf="fast"] .w42-springboard-badge.is-folder {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}

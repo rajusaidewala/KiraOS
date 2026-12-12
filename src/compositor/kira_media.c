@@ -625,3 +625,151 @@ const char *kira_id3v1_genre_name(uint8_t genre)
     }
     return "Unknown";
 }
+
+/* =========================================================================
+ * Low-Latency Fixed-Point Audio Mixer
+ * ========================================================================= */
+static bool kira_mix_valid_quantum(uint16_t q) {
+    return (q == 128U) || (q == 256U) || (q == 512U);
+}
+
+static int32_t kira_mix_duck_gain_q15(uint8_t tier) {
+    switch (tier) {
+    case 0U: return 32767; /* 0 dB */
+    case 1U: return 16384; /* -6 dB */
+    case 2U: return 8231;  /* -12 dB */
+    default: return 0;     /* muted */
+    }
+}
+
+kira_media_err_t kira_mix_lowlat_init(kira_mix_lowlat_t *mix,
+                                      uint32_t out_rate_hz,
+                                      uint16_t quantum_frames) {
+    if (mix == NULL ||
+        out_rate_hz < KIRA_MIX_MIN_RATE_HZ ||
+        out_rate_hz > KIRA_MIX_MAX_RATE_HZ ||
+        !kira_mix_valid_quantum(quantum_frames)) {
+        return KIRA_MEDIA_ERR_INVAL;
+    }
+    mix->out_rate_hz = out_rate_hz;
+    mix->quantum_frames = quantum_frames;
+    mix->ramp_samples_rem = 0U;
+    mix->quantum_switches = 0U;
+    for (size_t i = 0U; i < KIRA_MIX_MAX_SLOTS; ++i) {
+        mix->slots[i].active = 0U;
+        mix->slots[i].duck_tier = 0U;
+        mix->slots[i].reserved[0] = 0U;
+        mix->slots[i].reserved[1] = 0U;
+        mix->slots[i].src_rate_hz = 0U;
+        mix->slots[i].phase_q32 = 0ULL;
+        mix->slots[i].step_q32 = 0ULL;
+    }
+    return KIRA_MEDIA_OK;
+}
+
+kira_media_err_t kira_mix_lowlat_set_quantum(kira_mix_lowlat_t *mix,
+                                             uint16_t next_quantum) {
+    if (mix == NULL || !kira_mix_valid_quantum(next_quantum)) {
+        return KIRA_MEDIA_ERR_INVAL;
+    }
+    if (mix->quantum_frames != next_quantum) {
+        mix->quantum_frames = next_quantum;
+        mix->ramp_samples_rem = KIRA_MIX_RAMP_SAMPLES;
+        mix->quantum_switches++;
+    }
+    return KIRA_MEDIA_OK;
+}
+
+kira_media_err_t kira_mix_lowlat_configure_slot(kira_mix_lowlat_t *mix,
+                                                size_t slot_idx,
+                                                uint32_t src_rate_hz,
+                                                uint8_t duck_tier,
+                                                bool exclusive_req) {
+    if (mix == NULL || slot_idx >= KIRA_MIX_MAX_SLOTS ||
+        src_rate_hz < KIRA_MIX_MIN_RATE_HZ ||
+        src_rate_hz > KIRA_MIX_MAX_RATE_HZ ||
+        duck_tier > 3U || exclusive_req) {
+        return KIRA_MEDIA_ERR_INVAL;
+    }
+    mix->slots[slot_idx].active = 1U;
+    mix->slots[slot_idx].duck_tier = duck_tier;
+    mix->slots[slot_idx].src_rate_hz = src_rate_hz;
+    mix->slots[slot_idx].phase_q32 = 0ULL;
+    mix->slots[slot_idx].step_q32 =
+        (((uint64_t)src_rate_hz) << 32) / (uint64_t)mix->out_rate_hz;
+    return KIRA_MEDIA_OK;
+}
+
+kira_media_err_t kira_mix_lowlat_mix_frame(
+    kira_mix_lowlat_t *mix,
+    const int16_t *const slot_pcm[KIRA_MIX_MAX_SLOTS],
+    size_t in_frames,
+    int16_t *out_pcm,
+    size_t out_frames) {
+    if (mix == NULL || slot_pcm == NULL || out_pcm == NULL ||
+        in_frames == 0U || out_frames == 0U) {
+        return KIRA_MEDIA_ERR_INVAL;
+    }
+    for (size_t f = 0U; f < out_frames; ++f) {
+        int32_t acc = 0;
+        for (size_t s = 0U; s < KIRA_MIX_MAX_SLOTS; ++s) {
+            kira_mix_slot_t *sl = &mix->slots[s];
+            if (sl->active == 0U || slot_pcm[s] == NULL) {
+                continue;
+            }
+            size_t idx = (size_t)(sl->phase_q32 >> 32);
+            if (idx >= in_frames) {
+                idx = in_frames - 1U;
+            }
+            const int32_t sample = (int32_t)slot_pcm[s][idx];
+            const int32_t gain = kira_mix_duck_gain_q15(sl->duck_tier);
+            acc += (sample * gain) >> 15;
+            sl->phase_q32 += sl->step_q32;
+        }
+        if (mix->ramp_samples_rem > 0U) {
+            const int32_t num = (int32_t)(KIRA_MIX_RAMP_SAMPLES - mix->ramp_samples_rem + 1U);
+            acc = (acc * num) / (int32_t)KIRA_MIX_RAMP_SAMPLES;
+            mix->ramp_samples_rem--;
+        }
+        if (acc > 32767) {
+            acc = 32767;
+        } else if (acc < -32768) {
+            acc = -32768;
+        }
+        out_pcm[f] = (int16_t)acc;
+    }
+    return KIRA_MEDIA_OK;
+}
+
+int kira_mix_lowlat_selftest(void) {
+    kira_mix_lowlat_t mix;
+    if (kira_mix_lowlat_init(&mix, 48000U, 256U) != KIRA_MEDIA_OK) {
+        return -1;
+    }
+    /* Reject exclusive lockout */
+    if (kira_mix_lowlat_configure_slot(&mix, 0U, 44100U, 0U, true) == KIRA_MEDIA_OK) {
+        return -2;
+    }
+    if (kira_mix_lowlat_configure_slot(&mix, 0U, 48000U, 0U, false) != KIRA_MEDIA_OK ||
+        kira_mix_lowlat_configure_slot(&mix, 1U, 96000U, 2U, false) != KIRA_MEDIA_OK) {
+        return -3;
+    }
+    if (kira_mix_lowlat_set_quantum(&mix, 128U) != KIRA_MEDIA_OK ||
+        mix.ramp_samples_rem != KIRA_MIX_RAMP_SAMPLES ||
+        mix.quantum_switches != 1U) {
+        return -4;
+    }
+    int16_t s0[64];
+    int16_t s1[128];
+    for (size_t i = 0U; i < 64U; ++i) { s0[i] = 10000; }
+    for (size_t i = 0U; i < 128U; ++i) { s1[i] = 8000; }
+    const int16_t *ptrs[KIRA_MIX_MAX_SLOTS] = { s0, s1, NULL, NULL };
+    int16_t out[64];
+    if (kira_mix_lowlat_mix_frame(&mix, ptrs, 64U, out, 64U) != KIRA_MEDIA_OK) {
+        return -5;
+    }
+    if (mix.ramp_samples_rem != 0U || out[63] <= 10000) {
+        return -6;
+    }
+    return 0;
+}

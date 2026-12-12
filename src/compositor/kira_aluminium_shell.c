@@ -297,6 +297,208 @@ static int kira_alu_verify_layout(uint32_t fb_w, uint32_t fb_h,
     return 0;
 }
 
+
+static char kira_ascii_tolower(char c) {
+    if (c >= 'A' && c <= 'Z') {
+        return (char)(c + ('a' - 'A'));
+    }
+    return c;
+}
+
+static size_t kira_bounded_strlen(const char *s, size_t max_len) {
+    size_t n = 0U;
+    if (s == NULL) {
+        return 0U;
+    }
+    while (n < max_len && s[n] != '\0') {
+        n++;
+    }
+    return n;
+}
+
+static bool kira_ascii_starts_with_ci(const char *s, size_t slen,
+                                      const char *prefix, size_t plen) {
+    if (slen < plen) {
+        return false;
+    }
+    for (size_t i = 0U; i < plen; ++i) {
+        if (kira_ascii_tolower(s[i]) != kira_ascii_tolower(prefix[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool kira_ascii_ends_with_ci(const char *s, size_t slen,
+                                    const char *suffix, size_t suflen) {
+    if (slen < suflen) {
+        return false;
+    }
+    const size_t off = slen - suflen;
+    for (size_t i = 0U; i < suflen; ++i) {
+        if (kira_ascii_tolower(s[off + i]) != kira_ascii_tolower(suffix[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int kira_aluminium_shell_compute_adaptive_layout(
+    uint32_t fb_w, uint32_t fb_h, uint32_t ram_mb, uint32_t cpu_cores,
+    kira_alu_island_mode_t island_mode, kira_alu_adaptive_layout_t *out) {
+    if (out == NULL) {
+        return -1;
+    }
+    if (island_mode != KIRA_ALU_ISLAND_COMPACT &&
+        island_mode != KIRA_ALU_ISLAND_MEDIA &&
+        island_mode != KIRA_ALU_ISLAND_CONTINUITY) {
+        return -1;
+    }
+
+    kira_alu_layout_t base;
+    if (kira_aluminium_shell_compute_layout(fb_w, fb_h, ram_mb, cpu_cores,
+                                            &base) != 0) {
+        return -2;
+    }
+
+    const int32_t w = (int32_t)fb_w;
+    const int32_t h = (int32_t)fb_h;
+    const int32_t scale = (fb_w >= 2560U && fb_h >= 1440U) ? 2 : 1;
+    const int32_t margin = 12 * scale;
+    const int32_t gap = 12 * scale;
+
+    kira_alu_form_factor_t ff = KIRA_ALU_FORM_DESKTOP;
+    uint8_t stage_collapsed = 0U;
+    uint8_t safe_inset = (uint8_t)(12 * scale);
+
+    if (fb_w < 960U) {
+        ff = KIRA_ALU_FORM_COMPACT_HANDHELD;
+        stage_collapsed = 1U;
+        base.stage_strip.x = 0;
+        base.stage_strip.y = 0;
+        base.stage_strip.w = 0;
+        base.stage_strip.h = 0;
+        base.work_area.x = margin;
+        base.work_area.w = w - (2 * margin);
+    } else if (fb_w < 1366U) {
+        ff = KIRA_ALU_FORM_TABLET_SPLIT;
+        const int32_t narrow_stage_w = 64 * scale;
+        base.stage_strip.w = narrow_stage_w;
+        base.work_area.x = base.stage_strip.x + narrow_stage_w + gap;
+        base.work_area.w = w - margin - base.work_area.x;
+    }
+
+    int32_t target_island_w = 180 * scale;
+    if (island_mode == KIRA_ALU_ISLAND_MEDIA) {
+        target_island_w = 240 * scale;
+    } else if (island_mode == KIRA_ALU_ISLAND_CONTINUITY) {
+        target_island_w = 288 * scale;
+    }
+    const int32_t max_island_w = (base.topbar.w * 48) / 100;
+    const int32_t min_island_w = 120 * scale;
+    int32_t clamped_w = kira_alu_clamp_i32(target_island_w, min_island_w,
+                                           max_island_w);
+    base.dynamic_island.w = clamped_w;
+    base.dynamic_island.x = (w - clamped_w) / 2;
+
+    if (!kira_alu_rect_in_bounds(&base.topbar, w, h) ||
+        !kira_alu_rect_contains(&base.topbar, &base.dynamic_island) ||
+        !kira_alu_rect_in_bounds(&base.dock, w, h) ||
+        !kira_alu_rect_in_bounds(&base.work_area, w, h)) {
+        return -3;
+    }
+    if (kira_alu_rects_overlap(&base.topbar, &base.work_area) ||
+        kira_alu_rects_overlap(&base.dock, &base.work_area)) {
+        return -4;
+    }
+    if (stage_collapsed == 0U) {
+        if (!kira_alu_rect_in_bounds(&base.stage_strip, w, h) ||
+            kira_alu_rects_overlap(&base.stage_strip, &base.work_area) ||
+            kira_alu_rects_overlap(&base.stage_strip, &base.dock) ||
+            kira_alu_rects_overlap(&base.stage_strip, &base.topbar)) {
+            return -5;
+        }
+    }
+
+    out->base = base;
+    out->form_factor = ff;
+    out->island_mode = island_mode;
+    out->stage_collapsed = stage_collapsed;
+    out->safe_inset_px = safe_inset;
+    out->reserved[0] = 0U;
+    out->reserved[1] = 0U;
+    return 0;
+}
+
+typedef struct {
+    const char *ext;
+    size_t ext_len;
+    kira_shell_assoc_kind_t kind;
+    const char *handler_bin;
+    const char *mime_type;
+    uint8_t sandbox_required;
+} kira_assoc_rule_t;
+
+int kira_shell_assoc_resolve(const char *path_or_uri,
+                             kira_shell_assoc_t *out) {
+    if (path_or_uri == NULL || out == NULL) {
+        return -1;
+    }
+    const size_t len = kira_bounded_strlen(path_or_uri, 4097U);
+    if (len == 0U || len > 4096U) {
+        return -1;
+    }
+
+    out->kind = KIRA_ASSOC_UNKNOWN;
+    out->handler_bin = "kira-ctl";
+    out->mime_type = "application/octet-stream";
+    out->sandbox_required = 1U;
+    out->reserved[0] = 0U;
+    out->reserved[1] = 0U;
+    out->reserved[2] = 0U;
+
+    if (kira_ascii_starts_with_ci(path_or_uri, len, "kira://", 7U)) {
+        out->kind = KIRA_ASSOC_KIRA_URI;
+        out->handler_bin = "kira-compositor";
+        out->mime_type = "x-scheme-handler/kira";
+        out->sandbox_required = 0U;
+        return 0;
+    }
+
+    static const kira_assoc_rule_t rules[] = {
+        {".app",  4U, KIRA_ASSOC_MACOS_APP,   "kira-run",        "application/x-apple-app",         1U},
+        {".dmg",  4U, KIRA_ASSOC_MACOS_APP,   "kira-run",        "application/x-apple-diskimage",   1U},
+        {".ipa",  4U, KIRA_ASSOC_IOS_IPA,     "kira-run",        "application/x-ios-ipa",           1U},
+        {".apk",  4U, KIRA_ASSOC_ANDROID_APK, "kira-run",        "application/vnd.android.package-archive", 1U},
+        {".aab",  4U, KIRA_ASSOC_ANDROID_APK, "kira-run",        "application/x-android-aab",       1U},
+        {".exe",  4U, KIRA_ASSOC_WIN32_PE,    "kira-run",        "application/vnd.microsoft.portable-executable", 1U},
+        {".msi",  4U, KIRA_ASSOC_WIN32_PE,    "kira-run",        "application/x-msi",               1U},
+        {".gguf", 5U, KIRA_ASSOC_AI_GGUF,     "kira-ai",         "application/x-gguf-model",        1U},
+        {".pdf",  4U, KIRA_ASSOC_DOC_PDF,     "kira-compositor", "application/pdf",                 0U},
+        {".png",  4U, KIRA_ASSOC_IMAGE,       "kira-compositor", "image/png",                       0U},
+        {".jpg",  4U, KIRA_ASSOC_IMAGE,       "kira-compositor", "image/jpeg",                      0U},
+        {".jpeg", 5U, KIRA_ASSOC_IMAGE,       "kira-compositor", "image/jpeg",                      0U},
+        {".webp", 5U, KIRA_ASSOC_IMAGE,       "kira-compositor", "image/webp",                      0U},
+        {".svg",  4U, KIRA_ASSOC_IMAGE,       "kira-compositor", "image/svg+xml",                   1U},
+        {".mp4",  4U, KIRA_ASSOC_MEDIA,       "kira-compositor", "video/mp4",                       0U},
+        {".wav",  4U, KIRA_ASSOC_MEDIA,       "kira-compositor", "audio/wav",                       0U},
+        {".flac", 5U, KIRA_ASSOC_MEDIA,       "kira-compositor", "audio/flac",                      0U},
+    };
+
+    for (size_t i = 0U; i < sizeof(rules) / sizeof(rules[0]); ++i) {
+        if (kira_ascii_ends_with_ci(path_or_uri, len,
+                                    rules[i].ext, rules[i].ext_len)) {
+            out->kind = rules[i].kind;
+            out->handler_bin = rules[i].handler_bin;
+            out->mime_type = rules[i].mime_type;
+            out->sandbox_required = rules[i].sandbox_required;
+            return 0;
+        }
+    }
+
+    return -1;
+}
+
 int kira_aluminium_shell_selftest(void) {
     /* 1. Null-pointer and out-of-bounds guards. */
     if (kira_aluminium_shell_compute_layout(1920U, 1080U, 4096U, 4U,
@@ -353,6 +555,40 @@ int kira_aluminium_shell_selftest(void) {
     const uint32_t mid_b = mid & 0xFFU;
     if (mid_a != 0xFFU || mid_r <= 0x20U || mid_g <= 0x40U || mid_b <= 0x60U) {
         return 10;
+    }
+
+    /* 6. Adaptive Shell & File/URI Association selftest. */
+    kira_alu_adaptive_layout_t adap;
+    if (kira_aluminium_shell_compute_adaptive_layout(
+            800U, 600U, 2048U, 2U, KIRA_ALU_ISLAND_COMPACT, &adap) != 0 ||
+        adap.form_factor != KIRA_ALU_FORM_COMPACT_HANDHELD ||
+        adap.stage_collapsed != 1U) {
+        return 11;
+    }
+    if (kira_aluminium_shell_compute_adaptive_layout(
+            1280U, 720U, 4096U, 4U, KIRA_ALU_ISLAND_MEDIA, &adap) != 0 ||
+        adap.form_factor != KIRA_ALU_FORM_TABLET_SPLIT ||
+        adap.stage_collapsed != 0U) {
+        return 12;
+    }
+    if (kira_aluminium_shell_compute_adaptive_layout(
+            1920U, 1080U, 8192U, 8U, KIRA_ALU_ISLAND_CONTINUITY, &adap) != 0 ||
+        adap.form_factor != KIRA_ALU_FORM_DESKTOP ||
+        adap.base.dynamic_island.w < 240) {
+        return 13;
+    }
+
+    kira_shell_assoc_t assoc;
+    if (kira_shell_assoc_resolve("Notes.APP", &assoc) != 0 ||
+        assoc.kind != KIRA_ASSOC_MACOS_APP) {
+        return 14;
+    }
+    if (kira_shell_assoc_resolve("kira://dock/launch", &assoc) != 0 ||
+        assoc.kind != KIRA_ASSOC_KIRA_URI) {
+        return 15;
+    }
+    if (kira_shell_assoc_resolve("bad.unknown", &assoc) == 0) {
+        return 16;
     }
 
     return 0;

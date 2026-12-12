@@ -59,6 +59,10 @@ static void kira_cont_clear_clipboard(kira_w45_cont_clip_slot_t *clip) {
     clip->created_ms = 0ULL;
     clip->expires_ms = 0ULL;
     clip->session_nonce = 0ULL;
+    clip->format_mask = 0U;
+    clip->trust_zone = KIRA_TRUST_ZONE_LOCAL;
+    clip->render_deadline_ms = 0U;
+    clip->gesture_serial = 0ULL;
     clip->len = 0U;
 }
 
@@ -371,6 +375,76 @@ int kira_w45_cont_handoff_resume(const kira_w45_cont_engine_t *eng,
     return KIRA_CONT_OK;
 }
 
+
+/* Gated Clipboard & Serial-Bound Drag-and-Drop */
+int kira_w45_cont_clip_probe_mask(const kira_w45_cont_engine_t *eng,
+                                  uint32_t *out_format_mask,
+                                  uint32_t *out_trust_zone) {
+    if (eng == NULL || eng->initialized == 0U ||
+        out_format_mask == NULL || out_trust_zone == NULL) {
+        return KIRA_CONT_ERR_INVAL;
+    }
+    if (eng->clipboard.active == 0U) {
+        *out_format_mask = 0U;
+        *out_trust_zone = KIRA_TRUST_ZONE_UNTRUSTED;
+        return KIRA_CONT_ERR_EXPIRED;
+    }
+    *out_format_mask = eng->clipboard.format_mask;
+    *out_trust_zone = eng->clipboard.trust_zone;
+    return KIRA_CONT_OK;
+}
+
+int kira_w45_cont_clip_read_gated(kira_w45_cont_engine_t *eng,
+                                  uint32_t peer_id,
+                                  uint32_t reader_trust_zone,
+                                  uint64_t gesture_serial,
+                                  uint32_t elapsed_ms,
+                                  uint8_t *out,
+                                  size_t cap,
+                                  size_t *out_len,
+                                  uint64_t now_ms) {
+    if (eng == NULL || eng->initialized == 0U || gesture_serial == 0ULL) {
+        return KIRA_CONT_ERR_INVAL;
+    }
+    if (elapsed_ms > KIRA_CONT_CLIP_DEADLINE_MAX_MS ||
+        (eng->clipboard.render_deadline_ms > 0U &&
+         elapsed_ms > eng->clipboard.render_deadline_ms)) {
+        return KIRA_CONT_ERR_EXPIRED;
+    }
+    if (eng->clipboard.active != 0U &&
+        reader_trust_zone > eng->clipboard.trust_zone) {
+        return KIRA_CONT_ERR_AUTH;
+    }
+    eng->clipboard.gesture_serial = gesture_serial;
+    return kira_w45_cont_clip_read(eng, peer_id, out, cap, out_len, now_ms);
+}
+
+int kira_w45_cont_dnd_commit(kira_w45_cont_engine_t *eng,
+                             uint32_t peer_id,
+                             uint32_t target_trust_zone,
+                             uint64_t gesture_serial,
+                             uint32_t format_mask,
+                             uint32_t render_deadline_ms,
+                             uint64_t now_ms) {
+    if (eng == NULL || eng->initialized == 0U || gesture_serial == 0ULL ||
+        format_mask == 0U || render_deadline_ms == 0U ||
+        render_deadline_ms > KIRA_CONT_CLIP_DEADLINE_MAX_MS) {
+        return KIRA_CONT_ERR_INVAL;
+    }
+    kira_w45_cont_peer_t *p = kira_cont_find_peer_mut(eng, peer_id);
+    if (p == NULL || p->state != KIRA_CONT_PEER_AUTHENTICATED) {
+        return KIRA_CONT_ERR_AUTH;
+    }
+    if (eng->clipboard.active == 0U || eng->clipboard.expires_ms <= now_ms) {
+        return KIRA_CONT_ERR_EXPIRED;
+    }
+    eng->clipboard.format_mask = format_mask;
+    eng->clipboard.trust_zone = target_trust_zone;
+    eng->clipboard.render_deadline_ms = render_deadline_ms;
+    eng->clipboard.gesture_serial = gesture_serial;
+    return KIRA_CONT_OK;
+}
+
 int kira_w45_cont_selftest(void) {
     kira_w45_cont_engine_t eng;
     uint8_t buf[KIRA_CONT_CLIP_MAX];
@@ -563,6 +637,35 @@ int kira_w45_cont_selftest(void) {
     }
     if (kira_w45_cont_pair_peer(&eng, 90U, 0x9090ULL) != KIRA_CONT_ERR_FULL) {
         return -41;
+    }
+
+    /* 8. Gated Clipboard & Drag-and-Drop deadline/trust-zone checks */
+    if (kira_w45_cont_pair_peer(&eng, 95U, 0x9595ULL) == KIRA_CONT_OK) {
+        /* If full, reuse paired peer 20U */
+    }
+    if (kira_w45_cont_clip_push(&eng, 20U, secret_clip, secret_len, 8000ULL, 5000ULL) != KIRA_CONT_OK) {
+        return -42;
+    }
+    if (kira_w45_cont_dnd_commit(&eng, 20U, KIRA_TRUST_ZONE_SANDBOX, 777ULL,
+                                 KIRA_CLIP_FMT_UTF8, 120U, 8100ULL) != KIRA_CONT_OK) {
+        return -43;
+    }
+    uint32_t pmask = 0U, pzone = 99U;
+    if (kira_w45_cont_clip_probe_mask(&eng, &pmask, &pzone) != KIRA_CONT_OK ||
+        pmask != KIRA_CLIP_FMT_UTF8 || pzone != KIRA_TRUST_ZONE_SANDBOX) {
+        return -44;
+    }
+    if (kira_w45_cont_clip_read_gated(&eng, 20U, KIRA_TRUST_ZONE_UNTRUSTED, 778ULL,
+                                      50U, buf, sizeof(buf), &out_len, 8150ULL) != KIRA_CONT_ERR_AUTH) {
+        return -45;
+    }
+    if (kira_w45_cont_clip_read_gated(&eng, 20U, KIRA_TRUST_ZONE_SANDBOX, 778ULL,
+                                      300U, buf, sizeof(buf), &out_len, 8150ULL) != KIRA_CONT_ERR_EXPIRED) {
+        return -46;
+    }
+    if (kira_w45_cont_clip_read_gated(&eng, 20U, KIRA_TRUST_ZONE_SANDBOX, 778ULL,
+                                      50U, buf, sizeof(buf), &out_len, 8150ULL) != KIRA_CONT_OK) {
+        return -47;
     }
 
     return KIRA_CONT_OK;
